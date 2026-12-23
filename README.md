@@ -57,9 +57,3 @@ Expected on a clean run: COPY_HISTORY shows PAYMENTS_PIPE, Loaded, four rows and
 - For another test use a new filename. Replaying the same business events under a different name can duplicate Bronze rows.
 
 For a local fixture check run `python3 tests/check_sample.py` from the repository root. This checks sample data only.
-
-## Scope and cleanup
-
-This milestone ends at Bronze. The next exercise will use a stream and a triggered task to maintain current payment status. Keep the table and pipe for that exercise. When retiring this lab, remove only its dedicated S3 notification, drop the lab pipe and review dependent objects before removing any other resources. Preserve shared stages and queues.
-
-[Snowpipe on S3](https://docs.snowflake.com/en/user-guide/data-load-snowpipe-auto-s3) · [COPY_HISTORY](https://docs.snowflake.com/en/sql-reference/functions/copy_history)
