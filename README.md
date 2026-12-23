@@ -2,11 +2,32 @@
 
 **AWS S3 · Amazon SQS · Snowpipe · Streams · Triggered Tasks · Dynamic Tables · SQL · RBAC**
 
-I built a payment pipeline that preserves every incoming event, maintains one current record per transaction and limits the data each team can see. Four synthetic CSV files contained **15 events for 7 transactions**. Finance could see all seven amounts. Support could see **three transactions and zero amounts** through the same secure view.
+I built an event-driven payment pipeline on AWS and Snowflake to answer three questions. What happened to each payment? What is its current status? Which details can each team see?
 
-[Security evidence](#security-and-data-governance) · [Pipeline SQL](sql) · [Validated results](#validated-results) · [Test cases](tests)
+Four synthetic files contained **15 payment events across 7 transactions**. I kept the original events for reconciliation, built a current-state model for operations and published eight metrics for Finance. Support could investigate three assigned transactions without seeing any payment amounts.
 
-## Architecture
+[Data modeling](#data-landscape-and-modeling) · [Incremental processing](#incremental-processing-and-data-quality) · [Security evidence](#security-and-data-governance) · [Validated results](#validated-results)
+
+## AWS infrastructure and access design
+
+I configured a dedicated S3 landing path, `live_payments/incoming/`, and separated file access from event delivery. This let me control which files Snowflake could read independently of which uploads triggered ingestion.
+
+### IAM role and policies
+
+I created `SnowflakeLivePaymentsRole` and attached a customer-managed policy called `SnowflakeLivePaymentsReadPolicy`. I split access into two decisions.
+
+- **What can the role do?** The [permissions policy](aws/read-policy.json) allows bucket-location discovery, listing within the incoming prefix and reading objects and their versions there. I excluded upload and delete permissions.
+- **Who can assume the role?** I configured the [trust policy](aws/trust-policy.json) with Snowflake’s IAM principal and required the external ID associated with the [storage integration](aws/integration.sql).
+
+[AWS policy attachment](docs/screenshots/iam-permissions.webp) · [Configuration and validation notes](aws)
+
+**Deployment status.** AWS STS denied the role assumption during validation. I used an existing credential-backed external stage for the successful end-to-end run. The role and policies are documented separately so the working access path is clear.
+
+### S3 event delivery
+
+I configured S3 to send object creation events for `.csv` files under the incoming prefix to the Snowflake-managed SQS queue. The notification identified the new object. [Snowpipe](sql/02_bronze/03_snowpipe.sql) then read the file through the external stage and appended its rows to Bronze. This removed the need to schedule a file-loading job.
+
+## Event-driven architecture
 
 ```mermaid
 flowchart TD
@@ -26,6 +47,58 @@ flowchart TD
     style G fill:#fceba5,color:#222
     style V fill:#c6f4df,color:#222
 ```
+
+## Data landscape and modeling
+
+The source files include a transaction ID, customer ID, amount, status and event timestamp. A customer can make several payments, and a single payment can change status several times. I used that relationship to define the **grain** of each model in the medallion architecture.
+
+| Layer and model | What one row represents | Question it answers |
+|---|---|---|
+| [Bronze · RAW_PAYMENTS](sql/02_bronze/02_raw.sql) | One incoming CSV row, including repeated events | What did the source send, and in which file? |
+| [Silver · PAYMENTS](sql/03_silver/05_payments.sql) | One current record per `TRANSACTION_ID` | What is the latest known state of this payment? |
+| [Gold · PAYMENT_SUMMARY](sql/04_gold/07_summary.sql) | One portfolio-wide summary across all current transactions | How many payments are approved, refunded or declined, and for what amounts? |
+
+**Why the key matters.** Customer C101 made two payments. TX001 was refunded for 150, while TX004 remained approved for 80. Partitioning by customer would have discarded one legitimate payment. Partitioning by transaction preserved both and allowed Finance to report the two amounts separately.
+
+I kept `EVENT_TIME` for business ordering and `INGESTED_AT` for arrival tracking. I also retained `SOURCE_FILE` in Silver so I could trace a selected status back to its originating CSV.
+
+## Incremental processing and data quality
+
+I used a [Snowflake Stream](sql/02_bronze/04_stream.sql) for change data capture on Bronze. Snowpipe appends each status event, so a payment moving from pending to approved appears as two inserts. The [triggered Task](sql/03_silver/06_triggered_merge.sql) runs a MERGE when the stream indicates pending changes. A successful commit advances the stream offset while Bronze retains the event history.
+
+### Deduplication within a batch
+
+The second file contained two identical TX004 rows. The third file contained two distinct states for TX006. Both cases required one candidate per transaction before the MERGE.
+
+```sql
+QUALIFY ROW_NUMBER() OVER (
+    PARTITION BY transaction_id
+    ORDER BY event_time DESC NULLS LAST,
+             ingested_at DESC NULLS LAST,
+             METADATA$ROW_ID
+) = 1
+```
+
+This kept one copy of TX004 and selected the 10:12 approval over the 10:11 pending event for TX006. The final row ID makes the selection repeatable. If two conflicting statuses share the same event time, a source sequence or an exception workflow would be needed to establish business priority.
+
+### Late arrivals across batches
+
+TX001 was refunded at 10:05. A later file carried an approval timestamped 10:04. The stream captured that arrival, and the update condition preserved the refund.
+
+```sql
+WHEN MATCHED AND s.event_time > t.event_time THEN UPDATE SET
+    status = s.status, event_time = s.event_time
+```
+
+The window function ranks events within the incoming batch. The update condition compares that winner with the state already stored in Silver. A previously unseen transaction still qualifies for insertion even if its event time is old.
+
+[Initial Stream capture](docs/screenshots/stream.webp) · [Task execution history](docs/results/task-history.csv) · [Monitoring SQL](sql/06_monitoring/10_history.sql)
+
+### Gold reporting and refresh
+
+I chose a Dynamic Table for the summary because all eight metrics can be expressed in one aggregate query over Silver. Snowflake maintains the result with incremental refresh and a one-minute target lag. That target describes desired freshness. Actual end-to-end latency can vary.
+
+The fourth file tested a change that a count alone would miss. TX002 moved from approved to refunded, removing 250 from the approved total. TX007 added a new approval for 100. The approved count stayed at **four**, while the approved amount fell from **455 to 305**.
 
 ## Security and data governance
 
@@ -47,31 +120,6 @@ The business requirement was simple. Support needed to investigate payment statu
 
 This pattern also applies to pharmaceutical analytics. A study coordinator might see records for an assigned study while sensitive participant fields remain masked. The demo uses fixed customer assignments and synthetic payments. A production design would use reviewed entitlements and test all alternate access paths. This exercise makes no regulatory compliance claim.
 
-**AWS IAM.** I created a dedicated role, attached a prefix-scoped S3 read policy and configured cross-account trust with an external ID. Role assumption remained unresolved. The successful ingestion used an existing credential-backed external stage. [IAM evidence and policy templates](aws)
-
-## Engineering decisions
-
-| Problem | Implementation |
-|---|---|
-| Files arrive unpredictably | S3 sends object notifications to SQS. [Snowpipe](sql/02_bronze/03_snowpipe.sql) loads the CSV and captures its filename. |
-| A transaction changes status | Bronze keeps both events. A [Stream](sql/02_bronze/04_stream.sql) tracks changes committed to the raw table. |
-| Duplicate rows arrive together | A [triggered Task](sql/03_silver/06_triggered_merge.sql) uses ROW_NUMBER and QUALIFY to select one event per transaction before MERGE. |
-| An older event arrives later | Silver accepts updates only when the incoming event time is newer. |
-| Reporting needs current totals | The [Gold Dynamic Table](sql/04_gold/07_summary.sql) maintains eight metrics with incremental refresh and a one-minute freshness target. |
-
-### Why event order matters
-
-TX001 was refunded at 10:05. A later file carried an approval timestamped 10:04. The stream captured that arrival, and the update condition preserved the refund.
-
-```sql
-WHEN MATCHED AND s.event_time > t.event_time THEN UPDATE SET
-    status = s.status, event_time = s.event_time
-```
-
-This excerpt shows the update guard. The complete MERGE retains source and ingestion metadata. The input contract assumes append-only events and equivalent payloads for equal event timestamps. Conflicting ties would require a source sequence or exception workflow.
-
-[Initial Stream capture](docs/screenshots/stream.webp) · [Task execution history](docs/results/task-history.csv) · [Monitoring SQL](sql/06_monitoring/10_history.sql)
-
 ## Validated results
 
 | File | New events | Current transactions | Behavior tested |
@@ -80,8 +128,6 @@ This excerpt shows the update guard. The complete MERGE retains source and inges
 | [002](data/payments_002.csv) | 5 | 5 | Duplicate TX004 and late TX002 |
 | [003](data/payments_003.csv) | 4 | 6 | Automatic merge and late TX001 |
 | [004](data/payments_004.csv) | 2 | 7 | Refund and new approval flow through to Gold |
-
-The final file moved TX002 from approved to refunded and added TX007. The approved count stayed at four while the approved amount fell from 455 to 305.
 
 | Current status | Transactions | Amount |
 |---|---:|---:|
