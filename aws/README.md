@@ -1,12 +1,19 @@
-# Optional role-based access
+# AWS access and delivery
 
-This is a template for an isolated lab. Role assumption remained unresolved in the original environment. Keep account-specific values outside the public repository.
+I created a dedicated IAM role, attached a [read policy](read-policy.json) and scoped object reads and listing to the incoming payment prefix. The [trust policy](trust-policy.json) specifies the Snowflake IAM principal and requires the integration's external ID. S3 permissions govern the role after assumption. The trust relationship governs who can assume it.
 
-1. In IAM → Policies create a customer-managed policy from [read-policy.json](read-policy.json) after replacing BUCKET_NAME. It allows listing and reading the lab prefix. Customer-managed encryption keys may require additional key permissions.
-2. In IAM → Roles create a dedicated role, SnowflakeLivePaymentsRole, using your own AWS account as temporary trusted account with a unique external ID. Attach the read policy and copy the full role ARN.
-3. Run the first two statements in [integration.sql](integration.sql) after substituting the ARN and bucket. Use a role authorized to create integrations.
-4. In IAM → Roles → SnowflakeLivePaymentsRole → Trust relationships replace the temporary trust using [trust-policy.json](trust-policy.json). Substitute STORAGE_AWS_IAM_USER_ARN and STORAGE_AWS_EXTERNAL_ID from DESC INTEGRATION. Save. Keep the external ID condition.
-5. Run the validation statement. Proceed only after successful validation. Create the stage, then replace both full stage references in sql/02_pipe.sql with @LIVE_PAYMENTS.BRONZE.LIVE_PAYMENTS_STAGE/ because this stage already includes the prefix. The pipe owner needs access to its referenced objects.
-6. Verify ingestion using a fresh upload. Keep local substitutions private.
+[Attached policy in IAM](../docs/screenshots/iam-permissions.webp)
 
-[Snowflake configuration guide](https://docs.snowflake.com/en/user-guide/data-load-s3-config-storage-integration)
+**Validation boundary.** STS denied the role assumption during this exercise. The working Snowpipe used an existing credential-backed stage. The [integration SQL](integration.sql) and IAM templates document the separate role-based design. No live credentials, account IDs or external IDs are included.
+
+| S3 notification | Configuration |
+|---|---|
+| Event | All object creation events |
+| Filters | Prefix `live_payments/incoming/` and suffix `.csv` |
+| Destination | Snowflake-managed SQS queue identified by the pipe's notification channel |
+
+The queue carries file notifications. Snowpipe reads the CSV through the stage. A successful LIST alone does not demonstrate object read access.
+
+The SQL uses a bucket-root stage placeholder. A prefix-scoped stage such as the integration template already contains the incoming path, so its reference ends at the stage root. An authorized deployment role needs access to all dependencies. Keep substituted values private.
+
+[Snowflake S3 integrations](https://docs.snowflake.com/en/user-guide/data-load-s3-config-storage-integration) · [S3 event delivery](https://docs.snowflake.com/en/user-guide/data-load-snowpipe-auto-s3)

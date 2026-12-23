@@ -1,0 +1,3 @@
+transaction_id,customer_id,amount,status,event_time
+TX002,C102,250.00,REFUNDED,2026-12-18 10:15:00
+TX007,C107,100.00,APPROVED,2026-12-18 10:16:00

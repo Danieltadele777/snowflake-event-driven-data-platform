@@ -1,0 +1,2 @@
+name,database_name,schema_name,target_lag,refresh_mode,warehouse,scheduling_state,data_timestamp
+PAYMENT_SUMMARY,LIVE_PAYMENTS,GOLD,1 minute,INCREMENTAL,COMPUTE_WH,ACTIVE,2026-12-23 13:57:30.826 -0800
