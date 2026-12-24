@@ -174,9 +174,3 @@ This pattern also applies to pharmaceutical analytics. A study coordinator might
 **57.14%** of transactions were currently approved. Measuring the original authorization rate would require the event history because a previously approved payment can be refunded.
 
 [Gold export](docs/results/gold-summary.csv) · [Refresh configuration](docs/results/dynamic-table.csv)
-
-## Verification
-
-`python3 tests/check_sample.py` replays the fixtures locally, compares eight values against the Gold export and checks the expected Support population. The [reconciliation queries](tests/reconcile.sql) and [role tests](tests/access.sql) are separate Snowflake checks, including access attempts that should fail.
-
-The numbered SQL files represent the final design in a fresh sandbox. In the original exercise I merged the first two files manually before enabling the task. The packaged task owns the MERGE for a clean deployment. Run only one consumer on this stream. The setup assumes an authorized administrator, COMPUTE_WH, an existing external stage and support for native masking and row access policies. [AWS configuration](aws) documents the stage placeholder.
