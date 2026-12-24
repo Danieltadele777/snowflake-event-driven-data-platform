@@ -1,4 +1,37 @@
-# Snowflake Event-Driven Data Pipeline
+# Role-Restricted AI Access with Snowflake Cortex Analyst
+
+**Snowflake Event-Driven Data Platform | Payment analytics**
+
+Can Support investigate a refund without gaining access to company-wide financial metrics? I tested that boundary with the same SQL query under two roles, then checked the approved amount in Cortex Analyst.
+
+| Access test | Observed result |
+|---|---|
+| Finance · [semantic view](docs/screenshots/semantic-finance.webp) | 7 transactions · 305.00 approved · 400.00 refunded |
+| Support · [same query](docs/screenshots/semantic-support.webp) | Snowflake blocked access at the Gold schema |
+| Support · governed detail view | 3 assigned transactions with amounts masked |
+| Cortex Analyst · [Playground](docs/screenshots/semantic-approved.webp) | 305.00 approved under ACCOUNTADMIN |
+
+## Role-restricted semantic view
+
+I defined payment metrics once in [GOLD.PAYMENT_ANALYTICS](sql/07_semantic/11_payment_analytics.sql). Each transaction contributes its **current** status. A refunded payment drops out of the approved total even if an earlier event recorded an approval.
+
+| Finance can query the metrics | Support cannot access Gold |
+|---|---|
+| [![Finance result](docs/screenshots/semantic-finance.webp)](docs/screenshots/semantic-finance.webp) | [![Support authorization error](docs/screenshots/semantic-support.webp)](docs/screenshots/semantic-support.webp) |
+
+The [role tests](tests/semantic_access.sql) disable secondary roles to isolate each primary role. Support retains access to the filtered, masked detail view. Snowflake enforces the Gold boundary through privileges independently of prompt wording.
+
+### What did Cortex Analyst return?
+
+“What is the total amount of currently approved payments?” returned **305.00**. A [second question grouped transactions by status](docs/screenshots/semantic-counts.webp) and returned 4 approved, 2 refunded and 1 declined.
+
+![Cortex Analyst approved amount under ACCOUNTADMIN](docs/screenshots/semantic-approved.webp)
+
+**Scope of the evidence.** The Playground results validate the metrics under ACCOUNTADMIN. The Finance and Support tests validate SQL access to the semantic view. Repeating the prompts in separate business-role sessions remains an additional end-to-end check.
+
+A similar separation matters in healthcare and pharma. A coordinator may need to check an assigned case while a finance team analyzes reimbursement totals. This example uses synthetic payments and makes no regulatory compliance claim.
+
+## Pipeline overview
 
 **AWS S3 · Amazon SQS · Snowpipe · Streams · Triggered Tasks · Dynamic Tables · SQL · RBAC**
 
@@ -40,6 +73,9 @@ flowchart TD
     T --> S[Silver · Current payments]
     S --> G[Gold · Dynamic Table]
     S --> V[Secure view · Row and masking policies]
+    V --> M[Gold · PAYMENT_ANALYTICS semantic view]
+    M --> A[Cortex Analyst]
+    M --> Q[Finance · Metrics]
     V --> F[Finance · All payments]
     V --> H[Support · Assigned customers]
     style B fill:#f9ddc0,color:#222
